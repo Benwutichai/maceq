@@ -23,24 +23,6 @@ struct Biquad {
                       a2: (1 - alpha / a) / a0)
     }
 
-    /// Butterworth low-pass or high-pass (RBJ). Two in series make a 24 dB/octave crossover.
-    static func pass(high: Bool, frequency: Double, sampleRate: Double) -> Biquad {
-        let w = 2 * Double.pi * min(frequency, sampleRate * 0.45) / sampleRate
-        let alpha = sin(w) / (2 * 0.7071)
-        let a0 = 1 + alpha
-        let edge = (high ? 1 + cos(w) : 1 - cos(w)) / 2
-        return Biquad(b0: edge / a0, b1: (high ? -2 : 2) * edge / a0, b2: edge / a0,
-                      a1: -2 * cos(w) / a0, a2: (1 - alpha) / a0)
-    }
-
-    /// One transposed direct form II step; `z` points at this filter's two delays.
-    func step(_ x: Double, _ z: UnsafeMutablePointer<Double>) -> Double {
-        let y = b0 * x + z[0]
-        z[0] = b1 * x - a1 * y + z[1]
-        z[1] = b2 * x - a2 * y
-        return y
-    }
-
     func magnitudeDB(at frequency: Double, sampleRate: Double) -> Double {
         let w = 2 * Double.pi * frequency / sampleRate
         let numRe = b0 + b1 * cos(w) + b2 * cos(2 * w)
@@ -57,8 +39,7 @@ private struct Parameters {
     var preamp = 1.0
     var enabled = true
     var karaoke = 0.0                                        // 0 = off, 1 = full removal
-    var lowPass = Biquad()
-    var highPass = Biquad()
+    var sampleRate = 48000.0
 }
 
 /// Stereo 10-band EQ. `update` is called from the UI thread, `process` from the audio thread.
@@ -67,18 +48,14 @@ final class EQProcessor: @unchecked Sendable {
     private var current = Parameters()                       // audio thread only
     private let state: UnsafeMutablePointer<Double>          // 2 channels x 10 bands x 2 delays
     private let stateCount = 2 * bandCount * 2
-    private let vocalState = UnsafeMutablePointer<Double>.allocate(capacity: 8)
+    private let vocals = VocalRemover()                      // audio thread only
 
     init() {
         state = .allocate(capacity: stateCount)
         state.initialize(repeating: 0, count: stateCount)
-        vocalState.initialize(repeating: 0, count: 8)
     }
 
-    deinit {
-        state.deallocate()
-        vocalState.deallocate()
-    }
+    deinit { state.deallocate() }
 
     func update(gainsDB: [Double], preampDB: Double, enabled: Bool, sampleRate: Double,
                 karaoke: Double = 0) {
@@ -86,8 +63,7 @@ final class EQProcessor: @unchecked Sendable {
         p.preamp = pow(10, preampDB / 20)
         p.enabled = enabled
         p.karaoke = karaoke
-        p.lowPass = .pass(high: false, frequency: 150, sampleRate: sampleRate)
-        p.highPass = .pass(high: true, frequency: 9000, sampleRate: sampleRate)
+        p.sampleRate = sampleRate
         withUnsafeMutableBytes(of: &p.filters) { raw in
             let filters = raw.bindMemory(to: Biquad.self)
             for i in 0..<bandCount {
@@ -101,25 +77,21 @@ final class EQProcessor: @unchecked Sendable {
 
     func reset() {
         state.update(repeating: 0, count: stateCount)
-        vocalState.update(repeating: 0, count: 8)
+        vocals.reset()
     }
 
-    /// Cancels what is identical in both channels (usually the lead vocal), keeping
-    /// the centred bass and top end. Call once per frame, before `process`.
+    /// Removes the centred vocal when karaoke is on. Call once per frame, before `process`.
     func removeVocal(_ left: Float, _ right: Float) -> (Float, Float) {
         guard current.enabled, current.karaoke > 0 else { return (left, right) }
-        let mid = Double(left + right) / 2
-        let side = Double(left - right) / 2
-        let lp = current.lowPass, hp = current.highPass
-        let low = lp.step(lp.step(mid, vocalState), vocalState + 2)
-        let high = hp.step(hp.step(mid, vocalState + 4), vocalState + 6)
-        let kept = mid + current.karaoke * (low + high - mid)
-        return (Float(kept + side), Float(kept - side))
+        return vocals.process(left, right, strength: Float(current.karaoke), sampleRate: current.sampleRate)
     }
 
     /// Call once at the start of each audio callback. Never blocks.
     func refresh() {
-        if let p = pending.withLockIfAvailable({ $0 }) { current = p }
+        guard let p = pending.withLockIfAvailable({ $0 }) else { return }
+        // Don't replay stale audio left over from the last time karaoke was on.
+        if p.karaoke > 0 && (current.karaoke == 0 || !current.enabled) { vocals.reset() }
+        current = p
     }
 
     func process(_ input: Float, channel: Int) -> Float {

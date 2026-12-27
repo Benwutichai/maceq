@@ -42,23 +42,44 @@ struct EQTest {
         expect(hot.peak <= 1.0, "limiter keeps peak <= 1.0 (got \(hot.peak))")
         expect(measure(1000, gains: [Double](repeating: 12, count: 10), rate: 22050).gain.isFinite,
                "bands above Nyquist are skipped")
-        // Level change of a stereo sine through karaoke; side = out-of-phase channels.
-        func karaoke(_ hz: Double, side: Bool) -> Double {
+        // Runs a stereo signal through karaoke and returns (input, left output).
+        func karaoke(strength: Double = 1, _ signal: (Double) -> (Double, Double)) -> ([Float], [Float]) {
             let eq = EQProcessor()
-            eq.update(gainsDB: flat, preampDB: 0, enabled: true, sampleRate: 48000, karaoke: 1)
+            eq.update(gainsDB: flat, preampDB: 0, enabled: true, sampleRate: 48000, karaoke: strength)
             eq.refresh()
-            var inSum = 0.0, outSum = 0.0
+            var input: [Float] = [], output: [Float] = []
             for n in 0..<48000 {
-                let x = Float(0.1 * sin(2 * .pi * hz * Double(n) / 48000))
-                let (l, _) = eq.removeVocal(x, side ? -x : x)
-                if n > 24000 { inSum += Double(x * x); outSum += Double(l * l) }
+                let (l, r) = signal(Double(n) / 48000)
+                input.append(Float(l))
+                output.append(eq.removeVocal(Float(l), Float(r)).0)
             }
-            return 10 * log10(outSum / inSum)
+            return (input, output)
         }
-        expect(karaoke(1000, side: false) < -40, "karaoke removes a centred 1 kHz voice")
-        expect(abs(karaoke(1000, side: true)) < 0.01, "karaoke keeps side content")
-        expect(abs(karaoke(50, side: false)) < 0.5, "karaoke keeps centred bass")
-        expect(abs(karaoke(16000, side: false)) < 1, "karaoke keeps centred treble")
+        func level(_ hz: Double, left: Double = 1, right: Double = 1, strength: Double = 1) -> Double {
+            let (i, o) = karaoke(strength: strength) { t in
+                let x = 0.1 * sin(2 * .pi * hz * t)
+                return (x * left, x * right)
+            }
+            func energy(_ a: [Float]) -> Double { a[24000...].reduce(0) { $0 + Double($1 * $1) } }
+            return 10 * log10(energy(o) / energy(i))
+        }
+        expect(level(1000) < -40, "karaoke removes a centred 1 kHz voice")
+        expect(abs(level(1000, right: -1)) < 0.1, "karaoke keeps side content")
+        expect(level(1000, right: 0.3) > -1, "karaoke keeps an instrument panned to one side")
+        expect(abs(level(50)) < 0.5, "karaoke keeps centred bass")
+        expect(abs(level(16000)) < 0.5, "karaoke keeps centred treble")
+        let normal = level(1000, right: 0.6), strong = level(1000, right: 0.6, strength: 1.5)
+        expect(strong < normal - 10, "150 % removes much more of an off-centre voice (\(normal) -> \(strong) dB)")
+        expect(level(1000, strength: 1.5) < -40, "150 % removes a centred voice")
+        expect(abs(level(1000, right: -1, strength: 1.5)) < 0.1, "150 % keeps side content")
+        expect(abs(level(50, strength: 1.5)) < 0.5, "150 % keeps centred bass")
+        let (dry, wet) = karaoke(strength: 1e-9) { t in
+            let x = 0.3 * sin(2 * .pi * 440 * t) + 0.2 * sin(2 * .pi * 3100 * t)
+            return (x, x)
+        }
+        let delay = VocalRemover.size
+        let error = (10000..<40000).map { abs(wet[$0] - dry[$0 - delay]) }.max()!
+        expect(error < 1e-4, "FFT round trip is clean (max error \(error))")
         exit(failures == 0 ? 0 : 1)
     }
 }

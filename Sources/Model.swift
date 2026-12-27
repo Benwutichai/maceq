@@ -26,7 +26,7 @@ final class Model: ObservableObject {
     @Published var bypass = false { didSet { apply() } }
     // Not saved: the app always starts with vocals on.
     @Published var karaoke = false { didSet { apply() } }
-    @Published var vocalCut = 1.0 { didSet { apply() } }
+    @Published var vocalCut = 1.3 { didSet { apply() } }
     @Published var customPresets: [Preset] { didSet { save() } }
     @Published private(set) var running = false
     @Published private(set) var status = ""

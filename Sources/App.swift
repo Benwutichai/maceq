@@ -87,7 +87,7 @@ struct ContentView: View {
             HStack(spacing: 10) {
                 Toggle("คาราโอเกะ (ตัดเสียงร้อง)", isOn: $model.karaoke)
                     .toggleStyle(.switch)
-                Slider(value: $model.vocalCut, in: 0...1)
+                Slider(value: $model.vocalCut, in: 0...1.5)
                     .disabled(!model.karaoke)
                     .accessibilityLabel("ความแรงการตัดเสียงร้อง")
                 Text("\(Int(model.vocalCut * 100))%")
