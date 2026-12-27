@@ -1,0 +1,205 @@
+import SwiftUI
+
+/// Brings the EQ window to the front at launch and when the app is opened again.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // SwiftUI creates the window just after this call.
+        DispatchQueue.main.async { self.showWindow() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showWindow()
+        return true
+    }
+
+    private func showWindow() {
+        guard let window = NSApp.windows.first(where: { $0.title == "MacEQ" }) else { return }
+        window.collectionBehavior.insert(.moveToActiveSpace)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+    }
+}
+
+@main
+struct MacEQApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var model = Model()
+
+    var body: some Scene {
+        Window("MacEQ", id: "main") {
+            ContentView(model: model)
+        }
+        .windowResizability(.contentSize)
+
+        MenuBarExtra("MacEQ", systemImage: "slider.vertical.3") {
+            MenuContent(model: model)
+        }
+    }
+}
+
+struct MenuContent: View {
+    @ObservedObject var model: Model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("เปิดหน้าต่าง EQ") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Toggle("เปิดใช้งาน", isOn: Binding(get: { model.running }, set: { model.setRunning($0) }))
+        Toggle("Bypass (ฟังเสียงเดิม)", isOn: $model.bypass)
+        Divider()
+        ForEach(model.presets) { preset in
+            Toggle(preset.name, isOn: Binding(get: { model.gains == preset.gains },
+                                              set: { _ in model.select(preset) }))
+        }
+        Divider()
+        Button("ออกจาก MacEQ") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+struct ContentView: View {
+    @ObservedObject var model: Model
+    @State private var naming = false
+    @State private var newName = ""
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 14) {
+                Toggle("เปิดใช้งาน", isOn: Binding(get: { model.running }, set: { model.setRunning($0) }))
+                    .toggleStyle(.switch)
+                Toggle("Bypass", isOn: $model.bypass)
+                Spacer()
+                Menu(model.currentPresetName) {
+                    ForEach(model.presets) { preset in
+                        Button(preset.name) { model.select(preset) }
+                    }
+                    Divider()
+                    Button("บันทึกเป็น preset…") { newName = ""; naming = true }
+                    Button("ลบ preset นี้") { model.deleteCurrentPreset() }
+                        .disabled(!model.customPresets.contains { $0.gains == model.gains })
+                }
+                .frame(width: 180)
+            }
+
+            ResponseCurve(model: model)
+                .frame(height: 130)
+
+            HStack(alignment: .top, spacing: 6) {
+                BandSlider(title: "Pre", value: $model.preamp)
+                Divider().frame(height: 220)
+                ForEach(0..<bandCount, id: \.self) { i in
+                    BandSlider(title: label(bandFrequencies[i]), value: $model.gains[i])
+                }
+            }
+
+            HStack {
+                ProgressView(value: min(model.level, 1))
+                    .frame(width: 110)
+                Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Spacer()
+                Toggle("เปิดตอน login", isOn: Binding(get: { model.launchAtLogin },
+                                                     set: { model.setLaunchAtLogin($0) }))
+                    .font(.caption)
+            }
+
+            HStack {
+                Text("ถ้าเปิดเพลงแล้วเงียบ / แถบระดับเสียงไม่ขยับ ให้อนุญาต MacEQ ใน Privacy & Security › Screen & System Audio Recording")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Button("เปิด Settings") {
+                    NSWorkspace.shared.open(URL(string:
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(18)
+        .frame(width: 640)
+        .alert("ตั้งชื่อ preset", isPresented: $naming) {
+            TextField("ชื่อ", text: $newName)
+            Button("บันทึก") { model.saveCurrent(as: newName) }
+            Button("ยกเลิก", role: .cancel) {}
+        }
+    }
+
+    private func label(_ hz: Double) -> String {
+        hz >= 1000 ? "\(Int(hz / 1000))k" : "\(Int(hz))"
+    }
+}
+
+struct BandSlider: View {
+    let title: String
+    @Binding var value: Double
+    private let range = -12.0...12.0
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(String(format: "%+.1f", value)).font(.caption2.monospacedDigit())
+            GeometryReader { geo in
+                let height = geo.size.height - 16
+                let y = 8 + height * (1 - (value - range.lowerBound) / 24)
+                ZStack {
+                    Capsule().fill(.quaternary).frame(width: 4)
+                    Path { p in
+                        p.move(to: CGPoint(x: geo.size.width / 2, y: geo.size.height / 2))
+                        p.addLine(to: CGPoint(x: geo.size.width / 2, y: y))
+                    }
+                    .stroke(Color.accentColor, lineWidth: 4)
+                    Circle().fill(.white).shadow(radius: 2)
+                        .frame(width: 16, height: 16)
+                        .position(x: geo.size.width / 2, y: y)
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    let fraction = Double(1 - (drag.location.y - 8) / height)
+                    let raw = range.lowerBound + 24 * min(max(fraction, 0), 1)
+                    value = (raw * 2).rounded() / 2
+                })
+                .simultaneousGesture(TapGesture(count: 2).onEnded { value = 0 })
+            }
+            .frame(height: 180)
+            Text(title).font(.caption)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement()
+        .accessibilityLabel(title)
+        .accessibilityValue("\(value) dB")
+        .accessibilityAdjustableAction { direction in
+            let step = direction == .increment ? 0.5 : -0.5
+            value = min(max(value + step, range.lowerBound), range.upperBound)
+        }
+    }
+}
+
+struct ResponseCurve: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        Canvas { context, size in
+            let sampleRate = model.engine.sampleRate
+            let filters = (0..<bandCount).map {
+                Biquad.peaking(frequency: bandFrequencies[$0], gainDB: model.gains[$0],
+                               q: bandQ, sampleRate: sampleRate)
+            }
+            func y(_ db: Double) -> Double { size.height * (0.5 - min(max(db, -18), 18) / 36) }
+
+            var zero = Path()
+            zero.move(to: CGPoint(x: 0, y: y(0)))
+            zero.addLine(to: CGPoint(x: size.width, y: y(0)))
+            context.stroke(zero, with: .color(.secondary.opacity(0.4)), lineWidth: 1)
+
+            var curve = Path()
+            for x in stride(from: 0.0, through: size.width, by: 2) {
+                let hz = 20 * pow(1000, x / size.width)          // 20 Hz ... 20 kHz, log scale
+                let db = model.preamp + filters.reduce(0) { $0 + $1.magnitudeDB(at: hz, sampleRate: sampleRate) }
+                let point = CGPoint(x: x, y: y(db))
+                x == 0 ? curve.move(to: point) : curve.addLine(to: point)
+            }
+            context.stroke(curve, with: .color(model.bypass ? .gray : .accentColor), lineWidth: 2)
+        }
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityLabel("กราฟการตอบสนองความถี่")
+    }
+}
