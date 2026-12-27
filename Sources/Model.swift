@@ -24,6 +24,9 @@ final class Model: ObservableObject {
     @Published var gains: [Double] { didSet { apply() } }
     @Published var preamp: Double { didSet { apply() } }
     @Published var bypass = false { didSet { apply() } }
+    // Not saved: the app always starts with vocals on.
+    @Published var karaoke = false { didSet { apply() } }
+    @Published var vocalCut = 1.0 { didSet { apply() } }
     @Published var customPresets: [Preset] { didSet { save() } }
     @Published private(set) var running = false
     @Published private(set) var status = ""
@@ -126,7 +129,7 @@ final class Model: ObservableObject {
 
     private func apply() {
         engine.processor.update(gainsDB: gains, preampDB: preamp, enabled: !bypass,
-                                sampleRate: engine.sampleRate)
+                                sampleRate: engine.sampleRate, karaoke: karaoke ? vocalCut : 0)
         save()
     }
 

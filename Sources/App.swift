@@ -49,6 +49,7 @@ struct MenuContent: View {
         }
         Toggle("เปิดใช้งาน", isOn: Binding(get: { model.running }, set: { model.setRunning($0) }))
         Toggle("Bypass (ฟังเสียงเดิม)", isOn: $model.bypass)
+        Toggle("คาราโอเกะ (ตัดเสียงร้อง)", isOn: $model.karaoke)
         Divider()
         ForEach(model.presets) { preset in
             Toggle(preset.name, isOn: Binding(get: { model.gains == preset.gains },
@@ -81,6 +82,16 @@ struct ContentView: View {
                         .disabled(!model.customPresets.contains { $0.gains == model.gains })
                 }
                 .frame(width: 180)
+            }
+
+            HStack(spacing: 10) {
+                Toggle("คาราโอเกะ (ตัดเสียงร้อง)", isOn: $model.karaoke)
+                    .toggleStyle(.switch)
+                Slider(value: $model.vocalCut, in: 0...1)
+                    .disabled(!model.karaoke)
+                    .accessibilityLabel("ความแรงการตัดเสียงร้อง")
+                Text("\(Int(model.vocalCut * 100))%")
+                    .font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
             }
 
             ResponseCurve(model: model)

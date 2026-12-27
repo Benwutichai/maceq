@@ -3,6 +3,7 @@
 10-band system-wide equalizer สำหรับ macOS ใช้ Core Audio process tap ไม่ต้องลง virtual audio driver
 
 - 10 แบนด์ (31 Hz – 16 kHz) ±12 dB, preamp และ soft limiter กันเสียงแตก
+- โหมดคาราโอเกะ: ตัดเสียงที่อยู่ตรงกลางของเพลง stereo (ปรับความแรงได้)
 - preset สำเร็จรูป และบันทึก preset ของตัวเองได้
 - อยู่บน menu bar, สลับอุปกรณ์เสียงตามระบบ, เปิดเองตอน login
 

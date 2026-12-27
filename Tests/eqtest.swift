@@ -42,6 +42,23 @@ struct EQTest {
         expect(hot.peak <= 1.0, "limiter keeps peak <= 1.0 (got \(hot.peak))")
         expect(measure(1000, gains: [Double](repeating: 12, count: 10), rate: 22050).gain.isFinite,
                "bands above Nyquist are skipped")
+        // Level change of a stereo sine through karaoke; side = out-of-phase channels.
+        func karaoke(_ hz: Double, side: Bool) -> Double {
+            let eq = EQProcessor()
+            eq.update(gainsDB: flat, preampDB: 0, enabled: true, sampleRate: 48000, karaoke: 1)
+            eq.refresh()
+            var inSum = 0.0, outSum = 0.0
+            for n in 0..<48000 {
+                let x = Float(0.1 * sin(2 * .pi * hz * Double(n) / 48000))
+                let (l, _) = eq.removeVocal(x, side ? -x : x)
+                if n > 24000 { inSum += Double(x * x); outSum += Double(l * l) }
+            }
+            return 10 * log10(outSum / inSum)
+        }
+        expect(karaoke(1000, side: false) < -40, "karaoke removes a centred 1 kHz voice")
+        expect(abs(karaoke(1000, side: true)) < 0.01, "karaoke keeps side content")
+        expect(abs(karaoke(50, side: false)) < 0.5, "karaoke keeps centred bass")
+        expect(abs(karaoke(16000, side: false)) < 1, "karaoke keeps centred treble")
         exit(failures == 0 ? 0 : 1)
     }
 }
