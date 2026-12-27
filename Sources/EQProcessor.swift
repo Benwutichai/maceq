@@ -40,6 +40,7 @@ private struct Parameters {
     var enabled = true
     var karaoke = 0.0                                        // 0 = off, 1 = full removal
     var sampleRate = 48000.0
+    var keepDrums = true
 }
 
 /// Stereo 10-band EQ. `update` is called from the UI thread, `process` from the audio thread.
@@ -59,12 +60,13 @@ final class EQProcessor: @unchecked Sendable {
     deinit { state.deallocate() }
 
     func update(gainsDB: [Double], preampDB: Double, enabled: Bool, sampleRate: Double,
-                karaoke: Double = 0) {
+                karaoke: Double = 0, keepDrums: Bool = true) {
         var p = Parameters()
         p.preamp = pow(10, preampDB / 20)
         p.enabled = enabled
         p.karaoke = karaoke
         p.sampleRate = sampleRate
+        p.keepDrums = keepDrums
         withUnsafeMutableBytes(of: &p.filters) { raw in
             let filters = raw.bindMemory(to: Biquad.self)
             for i in 0..<bandCount {
@@ -85,7 +87,8 @@ final class EQProcessor: @unchecked Sendable {
     /// Removes the centred vocal when karaoke is on. Call once per frame, before `process`.
     func removeVocal(_ left: Float, _ right: Float) -> (Float, Float) {
         guard current.enabled, current.karaoke > 0 else { return (left, right) }
-        return vocals.process(left, right, strength: Float(current.karaoke), sampleRate: current.sampleRate)
+        return vocals.process(left, right, strength: Float(current.karaoke), sampleRate: current.sampleRate,
+                              keepDrums: current.keepDrums)
     }
 
     /// Call once at the start of each audio callback. Never blocks.

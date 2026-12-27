@@ -92,6 +92,8 @@ struct ContentView: View {
                     .accessibilityLabel("ความแรงการตัดเสียงร้อง")
                 Text("\(Int(model.vocalCut * 100))%")
                     .font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                Toggle("เก็บเสียงกลอง", isOn: $model.keepDrums)
+                    .disabled(!model.karaoke)
             }
 
             ResponseCurve(model: model)

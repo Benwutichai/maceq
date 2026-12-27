@@ -24,6 +24,12 @@ final class VocalRemover {
     private let voice = buffer(bins)                              // where the voice mostly is
     private let held = buffer(bins)                               // remembers reverb tails
     private let cut = buffer(bins), ducked = buffer(bins)         // gains, eased over time
+    // Drum detection: drums are short and wide in frequency, sung notes are long and narrow.
+    private static let frames = 11, span = 8
+    private let history = buffer(bins * frames)                   // recent loudness per bin
+    private let loudness = buffer(bins)
+    private let scratch = buffer(2 * span + 1)
+    private var newest = 0
     private var fill = size - hop
     private var weightRate = 0.0
 
@@ -42,17 +48,20 @@ final class VocalRemover {
     deinit {
         vDSP_destroy_fftsetup(setup)
         for p in [window, inL, inR, sumL, sumR, readyL, readyR, reL, imL, reR, imR,
-                  cross, power, mask, weight, voice, held, cut, ducked] { p.deallocate() }
+                  cross, power, mask, weight, voice, held, cut, ducked, history, loudness, scratch] { p.deallocate() }
     }
 
     func reset() {
         for p in [inL, inR, sumL, sumR] { p.update(repeating: 0, count: Self.size) }
         for p in [readyL, readyR] { p.update(repeating: 0, count: Self.hop) }
         for p in [cross, power, mask, held, cut, ducked] { p.update(repeating: 0, count: Self.bins) }
+        history.update(repeating: 0, count: Self.bins * Self.frames)
+        newest = 0
         fill = Self.size - Self.hop
     }
 
-    func process(_ left: Float, _ right: Float, strength: Float, sampleRate: Double) -> (Float, Float) {
+    func process(_ left: Float, _ right: Float, strength: Float, sampleRate: Double,
+                 keepDrums: Bool = true) -> (Float, Float) {
         if sampleRate != weightRate { updateWeights(sampleRate) }
         let i = fill - (Self.size - Self.hop)
         let out = (readyL[i], readyR[i])
@@ -60,7 +69,7 @@ final class VocalRemover {
         inR[fill] = right
         fill += 1
         if fill == Self.size {
-            transformFrame(strength)
+            transformFrame(strength, keepDrums)
             fill = Self.size - Self.hop
         }
         return out
@@ -80,11 +89,40 @@ final class VocalRemover {
         }
     }
 
+    /// 0 = steady note, 1 = drum hit. Compares the median over time with the median
+    /// over neighbouring frequencies (median-filtering harmonic/percussive separation).
+    private func percussive(_ k: Int) -> Float {
+        for i in 0..<Self.frames { scratch[i] = history[k * Self.frames + i] }
+        let steady = median(Self.frames)
+        var count = 0
+        for j in max(k - Self.span, 0)...min(k + Self.span, Self.bins - 1) {
+            scratch[count] = loudness[j]
+            count += 1
+        }
+        let wide = median(count)
+        let share = wide * wide / (wide * wide + steady * steady + 1e-12)
+        return share * share
+    }
+
+    /// Insertion sort of the first `count` values of `scratch`; no allocation.
+    private func median(_ count: Int) -> Float {
+        for i in 1..<count {
+            let value = scratch[i]
+            var j = i - 1
+            while j >= 0 && scratch[j] > value {
+                scratch[j + 1] = scratch[j]
+                j -= 1
+            }
+            scratch[j + 1] = value
+        }
+        return scratch[count / 2]
+    }
+
     private func ease(_ current: Float, toward target: Float) -> Float {
         current + (target - current) * (target > current ? 0.45 : 0.18)
     }
 
-    private func transformFrame(_ strength: Float) {
+    private func transformFrame(_ strength: Float, _ keepDrums: Bool) {
         let n = Self.size
         vDSP_vmul(inL, 1, window, 1, reL, 1, vDSP_Length(n))
         vDSP_vmul(inR, 1, window, 1, reR, 1, vDSP_Length(n))
@@ -112,6 +150,13 @@ final class VocalRemover {
             mask[k] = now + extra * (held[k] - now)
         }
 
+        newest = (newest + 1) % Self.frames
+        for k in 0..<Self.bins {
+            let re = reL[k] + reR[k], im = imL[k] + imR[k]
+            loudness[k] = (re * re + im * im).squareRoot()
+            history[k * Self.frames + newest] = loudness[k]
+        }
+
         for k in 0..<Self.bins {
             // Blend with the neighbouring bins so the cut has no isolated "watery" holes.
             var smooth: Float = 0
@@ -124,8 +169,9 @@ final class VocalRemover {
             cut[k] = ease(cut[k], toward: amount * weight[k] * smooth)
             // Beyond 100 %, also duck what is left in voice bins (stereo reverb, harmonies).
             ducked[k] = ease(ducked[k], toward: 0.65 * extra * voice[k] * smooth)
-            let gain = cut[k]
-            let duck = 1 - ducked[k]
+            let spared = keepDrums ? 1 - 0.85 * percussive(k) : 1
+            let gain = cut[k] * spared
+            let duck = 1 - ducked[k] * spared
             let midRe = (reL[k] + reR[k]) / 2 * gain
             let midIm = (imL[k] + imR[k]) / 2 * gain
             reL[k] -= midRe; imL[k] -= midIm

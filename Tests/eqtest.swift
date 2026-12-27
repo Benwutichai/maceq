@@ -73,6 +73,28 @@ struct EQTest {
         expect(level(1000, strength: 1.5) < -40, "150 % removes a centred voice")
         expect(abs(level(1000, right: -1, strength: 1.5)) < 0.1, "150 % keeps side content")
         expect(abs(level(50, strength: 1.5)) < 0.5, "150 % keeps centred bass")
+        // Centred drum hits: 10 ms noise bursts twice a second.
+        func drums(keep: Bool) -> Double {
+            let eq = EQProcessor()
+            eq.update(gainsDB: flat, preampDB: 0, enabled: true, sampleRate: 48000,
+                      karaoke: 1.3, keepDrums: keep)
+            eq.refresh()
+            var seed: UInt32 = 1, inSum = 0.0, outSum = 0.0
+            var low: Float = 0, lower: Float = 0               // keep the noise below ~3 kHz
+            for n in 0..<96000 {
+                seed = seed &* 1664525 &+ 1013904223
+                let noise = n % 24000 < 480 ? Float(seed >> 8) / Float(1 << 24) - 0.5 : 0
+                low += 0.3 * (noise - low)
+                lower += 0.3 * (low - lower)
+                let x = lower
+                let y = eq.removeVocal(x, x).0
+                inSum += Double(x * x)
+                outSum += Double(y * y)
+            }
+            return 10 * log10(outSum / inSum)
+        }
+        let kept = drums(keep: true), lost = drums(keep: false)
+        expect(kept > lost + 6 && kept > -6, "centred drum hits survive (\(lost) -> \(kept) dB)")
         let (dry, wet) = karaoke(strength: 1e-9) { t in
             let x = 0.3 * sin(2 * .pi * 440 * t) + 0.2 * sin(2 * .pi * 3100 * t)
             return (x, x)
