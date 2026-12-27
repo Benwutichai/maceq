@@ -48,6 +48,7 @@ final class EQProcessor: @unchecked Sendable {
     private var current = Parameters()                       // audio thread only
     private let state: UnsafeMutablePointer<Double>          // 2 channels x 10 bands x 2 delays
     private let stateCount = 2 * bandCount * 2
+    private var limiterGain: Float = 1                       // audio thread only
     private let vocals = VocalRemover()                      // audio thread only
 
     init() {
@@ -78,6 +79,7 @@ final class EQProcessor: @unchecked Sendable {
     func reset() {
         state.update(repeating: 0, count: stateCount)
         vocals.reset()
+        limiterGain = 1
     }
 
     /// Removes the centred vocal when karaoke is on. Call once per frame, before `process`.
@@ -109,16 +111,19 @@ final class EQProcessor: @unchecked Sendable {
                 x = y
             }
         }
-        return Self.limit(Float(x))
+        return Float(x)
     }
 
-    /// Transparent below -1 dBFS, soft knee above it so boosts never hard-clip.
-    static func limit(_ x: Float) -> Float {
-        let threshold: Float = 0.89
-        let magnitude = abs(x)
-        guard magnitude > threshold else { return x }
-        let room = 1 - threshold
-        let shaped = threshold + room * tanh((magnitude - threshold) / room)
-        return x < 0 ? -shaped : shaped
+    /// Turns the level down around loud peaks instead of bending the waveform, which would
+    /// distort boosted loud songs. Both channels share one gain so the image stays put.
+    /// Call once per frame, after `process`.
+    func limit(_ left: Float, _ right: Float) -> (Float, Float) {
+        guard current.enabled else { return (left, right) }
+        let ceiling: Float = 0.98
+        let peak = max(abs(left), abs(right))
+        let needed = peak > ceiling ? ceiling / peak : 1
+        // Down at once, back up over about 200 ms.
+        limiterGain = min(needed, limiterGain + (1 - limiterGain) * Float(5 / current.sampleRate))
+        return (left * limiterGain, right * limiterGain)
     }
 }

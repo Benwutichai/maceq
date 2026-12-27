@@ -186,8 +186,8 @@ private func render(_ inputData: UnsafePointer<AudioBufferList>,
         let dryR = right[frame * inStride]
         loudest = max(loudest, abs(dryL), abs(dryR))
         let (voiceL, voiceR) = processor.removeVocal(dryL, dryR)
-        let l = processor.process(voiceL, channel: 0)
-        let r = processor.process(voiceR, channel: 1)
+        let (l, r) = processor.limit(processor.process(voiceL, channel: 0),
+                                     processor.process(voiceR, channel: 1))
 
         var channel = 0
         for buffer in output {

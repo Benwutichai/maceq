@@ -10,7 +10,7 @@ func measure(_ hz: Double, gains: [Double], preamp: Double = 0, enabled: Bool = 
     var peak: Float = 0
     for n in 0..<Int(rate) {
         let x = Float(amplitude * sin(2 * .pi * hz * Double(n) / rate))
-        let y = eq.process(x, channel: 0)
+        let y = eq.limit(eq.process(x, channel: 0), 0).0
         if n > Int(rate) / 2 {
             inSum += Double(x * x)
             outSum += Double(y * y)

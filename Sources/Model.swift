@@ -10,6 +10,7 @@ struct Preset: Codable, Identifiable, Equatable {
 
 let builtInPresets: [Preset] = [
     Preset(name: "Flat",         gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    Preset(name: "คมชัด",        gains: [0, 0, -1, -2.5, -1, 0, 2, 4, 4, 3]),
     Preset(name: "Bass Boost",   gains: [6, 5, 4, 2, 0, 0, 0, 0, 0, 0]),
     Preset(name: "Treble Boost", gains: [0, 0, 0, 0, 0, 1, 2, 4, 5, 6]),
     Preset(name: "Vocal / พูด",  gains: [-3, -2, -1, 1, 3, 4, 4, 2, 0, -1]),
