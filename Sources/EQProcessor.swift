@@ -41,6 +41,7 @@ private struct Parameters {
     var karaoke = 0.0                                        // 0 = off, 1 = full removal
     var sampleRate = 48000.0
     var keepDrums = true
+    var boost = false                                        // an app is above 100 %
 }
 
 /// Stereo 10-band EQ. `update` is called from the UI thread, `process` from the audio thread.
@@ -60,13 +61,14 @@ final class EQProcessor: @unchecked Sendable {
     deinit { state.deallocate() }
 
     func update(gainsDB: [Double], preampDB: Double, enabled: Bool, sampleRate: Double,
-                karaoke: Double = 0, keepDrums: Bool = true) {
+                karaoke: Double = 0, keepDrums: Bool = true, boost: Bool = false) {
         var p = Parameters()
         p.preamp = pow(10, preampDB / 20)
         p.enabled = enabled
         p.karaoke = karaoke
         p.sampleRate = sampleRate
         p.keepDrums = keepDrums
+        p.boost = boost
         withUnsafeMutableBytes(of: &p.filters) { raw in
             let filters = raw.bindMemory(to: Biquad.self)
             for i in 0..<bandCount {
@@ -121,7 +123,7 @@ final class EQProcessor: @unchecked Sendable {
     /// distort boosted loud songs. Both channels share one gain so the image stays put.
     /// Call once per frame, after `process`.
     func limit(_ left: Float, _ right: Float) -> (Float, Float) {
-        guard current.enabled else { return (left, right) }
+        guard current.enabled || current.boost else { return (left, right) }
         let ceiling: Float = 0.98
         let peak = max(abs(left), abs(right))
         let needed = peak > ceiling ? ceiling / peak : 1

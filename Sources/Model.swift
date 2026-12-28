@@ -32,9 +32,13 @@ final class Model: ObservableObject {
     @Published var customPresets: [Preset] { didSet { save() } }
     /// Programs shown in the mixer.
     @Published private(set) var apps: [AudioApp] = []
-    /// Volume 0...1 per bundle identifier; apps not listed play at full volume.
+    /// Volume 0...2 per bundle identifier; apps not listed play at 100 %.
     @Published private(set) var volumes: [String: Double]
     @Published private(set) var muted: Set<String>
+    /// Apps that skip the EQ and karaoke.
+    @Published private(set) var direct: Set<String>
+    /// Name of the output device whose EQ is showing.
+    @Published private(set) var outputName = ""
     @Published private(set) var running = false
     @Published private(set) var status = ""
     @Published private(set) var level = 0.0
@@ -46,6 +50,7 @@ final class Model: ObservableObject {
     private var appScan: Timer?
     private var heard: Set<String> = []                      // made sound since launch
     private var restartWork: DispatchWorkItem?
+    private var outputKey: String?
     private var watchedDevice = AudioObjectID(kAudioObjectUnknown)
     private lazy var deviceChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
         Task { @MainActor in self?.scheduleRestart() }
@@ -60,6 +65,7 @@ final class Model: ObservableObject {
 
         volumes = defaults.dictionary(forKey: "appVolumes") as? [String: Double] ?? [:]
         muted = Set(defaults.stringArray(forKey: "mutedApps") ?? [])
+        direct = Set(defaults.stringArray(forKey: "directApps") ?? [])
 
         var addr = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, deviceChanged)
@@ -83,31 +89,34 @@ final class Model: ObservableObject {
     private func refreshApps() {
         let all = scanAudioApps()
         for app in all where app.playing { heard.insert(app.id) }
-        let visible = all.filter { heard.contains($0.id) || gain(of: $0.id) < 1 }
+        let visible = all.filter { heard.contains($0.id) || needsOwnTap($0.id) }
         if visible != apps { apps = visible }
         guard running else { return }
         let uncovered = all.contains { app in
-            gain(of: app.id) < 1
+            needsOwnTap(app.id)
                 && !Set(app.processes).isSubset(of: engine.tapped.first { $0.id == app.id }?.processes ?? [])
         }
         if uncovered { start() }
     }
 
-    /// Apps at full volume stay in the common tap. One already tapped on its own stays so,
-    /// to avoid a gap in the sound each time its slider passes 100 %.
-    private func separateApps() -> [(id: String, processes: [AudioObjectID], gain: Float)] {
+    /// Apps left at 100 % with EQ stay in the common tap. One already tapped on its own
+    /// stays so, to avoid a gap in the sound each time its slider passes 100 %.
+    private func separateApps() -> [(id: String, processes: [AudioObjectID], gain: Float, direct: Bool)] {
         let keep = Set(engine.tapped.map(\.id))
         return scanAudioApps()
-            .filter { gain(of: $0.id) < 1 || keep.contains($0.id) }
-            .sorted { gain(of: $0.id) < gain(of: $1.id) }
-            .map { ($0.id, $0.processes, Float(gain(of: $0.id))) }
+            .filter { needsOwnTap($0.id) || keep.contains($0.id) }
+            .sorted { needsOwnTap($0.id) && !needsOwnTap($1.id) }
+            .map { ($0.id, $0.processes, Float(gain(of: $0.id)), direct.contains($0.id)) }
     }
+
+    private func needsOwnTap(_ id: String) -> Bool { gain(of: id) != 1 || direct.contains(id) }
 
     func volume(of id: String) -> Double { volumes[id] ?? 1 }
     private func gain(of id: String) -> Double { muted.contains(id) ? 0 : volume(of: id) }
 
     func setVolume(_ value: Double, of id: String) {
-        volumes[id] = value < 1 ? max(value, 0) : nil
+        // The slider catches at 100 %, so it is easy to get back to.
+        volumes[id] = abs(value - 1) < 0.04 ? nil : min(max(value, 0), 2)
         muted.remove(id)
         applyVolume(of: id)
     }
@@ -117,10 +126,18 @@ final class Model: ObservableObject {
         applyVolume(of: id)
     }
 
+    func toggleEQ(_ id: String) {
+        if direct.remove(id) == nil { direct.insert(id) }
+        defaults.set(Array(direct), forKey: "directApps")
+        engine.setDirect(direct.contains(id), app: id)
+        refreshApps()
+    }
+
     private func applyVolume(of id: String) {
         defaults.set(volumes, forKey: "appVolumes")
         defaults.set(Array(muted), forKey: "mutedApps")
         engine.setGain(Float(gain(of: id)), app: id)
+        apply()                                              // boosting needs the limiter
         refreshApps()
     }
 
@@ -132,14 +149,34 @@ final class Model: ObservableObject {
         setLaunchAtLogin(true)
     }
 
+    /// Each output device keeps its own bands and preamp. One seen for the first
+    /// time starts from whatever is set now.
+    private func loadDeviceProfile() {
+        guard let output = AudioEngine.currentOutput() else { return }
+        outputName = output.name
+        guard output.key != outputKey else { return }
+        outputKey = output.key
+        if let saved = profiles[output.key], saved.count == bandCount + 1 {
+            gains = Array(saved.prefix(bandCount))
+            preamp = saved[bandCount]
+        } else {
+            save()
+        }
+    }
+
+    private var profiles: [String: [Double]] {
+        defaults.dictionary(forKey: "deviceProfiles") as? [String: [Double]] ?? [:]
+    }
+
     func start() {
+        loadDeviceProfile()
         do {
             engine.apps = separateApps()
             try engine.start()
             running = true
             status = "กำลังปรับเสียงที่ออกทาง \(engine.deviceName)"
             apply()
-            watchSampleRate()
+            watchDevice()
             meter?.invalidate()
             meter = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 Task { @MainActor in
@@ -168,20 +205,29 @@ final class Model: ObservableObject {
 
     /// Device switches fire several notifications, so restart once after they settle.
     private func scheduleRestart() {
-        guard running else { return }
         restartWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.start() } }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.running { self.start() } else { self.loadDeviceProfile() }
+            }
+        }
         restartWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
-    private func watchSampleRate() {
-        var addr = Self.address(kAudioDevicePropertyNominalSampleRate)
+    /// Watches the current device for a new sample rate, or headphones going into the jack.
+    private func watchDevice() {
+        var rate = Self.address(kAudioDevicePropertyNominalSampleRate)
+        var source = Self.address(kAudioDevicePropertyDataSource)
+        source.mScope = kAudioObjectPropertyScopeOutput
         if watchedDevice != kAudioObjectUnknown {
-            AudioObjectRemovePropertyListenerBlock(watchedDevice, &addr, .main, deviceChanged)
+            AudioObjectRemovePropertyListenerBlock(watchedDevice, &rate, .main, deviceChanged)
+            AudioObjectRemovePropertyListenerBlock(watchedDevice, &source, .main, deviceChanged)
         }
         watchedDevice = (try? AudioEngine.defaultOutputDevice()) ?? AudioObjectID(kAudioObjectUnknown)
-        AudioObjectAddPropertyListenerBlock(watchedDevice, &addr, .main, deviceChanged)
+        AudioObjectAddPropertyListenerBlock(watchedDevice, &rate, .main, deviceChanged)
+        AudioObjectAddPropertyListenerBlock(watchedDevice, &source, .main, deviceChanged)
     }
 
     private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
@@ -192,13 +238,18 @@ final class Model: ObservableObject {
     private func apply() {
         engine.processor.update(gainsDB: gains, preampDB: preamp, enabled: !bypass,
                                 sampleRate: engine.sampleRate, karaoke: karaoke ? vocalCut : 0,
-                                keepDrums: keepDrums)
+                                keepDrums: keepDrums, boost: volumes.values.contains { $0 > 1 })
         save()
     }
 
     private func save() {
         defaults.set(gains, forKey: "gains")
         defaults.set(preamp, forKey: "preamp")
+        if let outputKey {
+            var all = profiles
+            all[outputKey] = gains + [preamp]
+            defaults.set(all, forKey: "deviceProfiles")
+        }
         defaults.set(try? JSONEncoder().encode(customPresets), forKey: "presets")
     }
 

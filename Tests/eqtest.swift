@@ -126,6 +126,18 @@ struct EQTest {
             if block == 0 { first = mixer.left[0] }
         }
         expect(first > 0.1 && mixer.left[4799] == 0, "volume changes glide to the new value")
+        mixer.reset(1, direct: true, tap: 1)
+        mixer.clear(frames: 2)
+        for (tap, samples) in [music, game].enumerated() {
+            samples.withUnsafeBufferPointer {
+                mixer.add(tap: tap, left: $0.baseAddress!, right: $0.baseAddress! + 1, stride: 2, frames: 2)
+            }
+        }
+        expect(mixer.left[0] == 0.4 && mixer.directLeft[0] == 0.8, "a direct app goes around the EQ")
+        let boosted = EQProcessor()
+        boosted.update(gainsDB: flat, preampDB: 0, enabled: false, sampleRate: 48000, boost: true)
+        boosted.refresh()
+        expect(boosted.limit(1.6, 0).0 <= 0.981, "boost keeps the limiter on in bypass")
         exit(failures == 0 ? 0 : 1)
     }
 }

@@ -71,7 +71,7 @@ struct MenuContent: View {
             }
         }
         .padding(14)
-        .frame(width: 360)
+        .frame(width: 400)
     }
 }
 
@@ -110,6 +110,10 @@ struct ContentView: View {
                 Toggle("เก็บเสียงกลอง", isOn: $model.keepDrums)
                     .disabled(!model.karaoke)
             }
+
+            Text("EQ ของ \(model.outputName) — จำแยกตามอุปกรณ์เสียง")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             ResponseCurve(model: model)
                 .frame(height: 130)
@@ -203,10 +207,15 @@ struct AppMixerView: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel(muted ? "เปิดเสียง \(app.name)" : "ปิดเสียง \(app.name)")
                     Slider(value: Binding(get: { model.volume(of: app.id) },
-                                          set: { model.setVolume($0, of: app.id) }), in: 0...1)
+                                          set: { model.setVolume($0, of: app.id) }), in: 0...2)
                         .accessibilityLabel("ความดังของ \(app.name)")
                     Text(muted ? "ปิด" : "\(Int((model.volume(of: app.id) * 100).rounded()))%")
                         .font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                    Toggle("EQ", isOn: Binding(get: { !model.direct.contains(app.id) },
+                                               set: { _ in model.toggleEQ(app.id) }))
+                        .toggleStyle(.button).controlSize(.small)
+                        .help("ให้ \(app.name) ผ่าน EQ และคาราโอเกะ")
+                        .accessibilityLabel("\(app.name) ผ่าน EQ และคาราโอเกะ")
                 }
                 .disabled(!model.running)
             }

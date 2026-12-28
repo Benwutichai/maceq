@@ -55,7 +55,7 @@ final class AudioEngine {
 
     let mixer = TapMixer()
     /// Apps to tap separately; read by `start`.
-    var apps: [(id: String, processes: [AudioObjectID], gain: Float)] = []
+    var apps: [(id: String, processes: [AudioObjectID], gain: Float, direct: Bool)] = []
     /// What the running taps were built with.
     private(set) var tapped: [(id: String, processes: Set<AudioObjectID>)] = []
 
@@ -69,6 +69,19 @@ final class AudioEngine {
     static func defaultOutputDevice() throws -> AudioObjectID {
         try read(AudioObjectID(kAudioObjectSystemObject),
                  kAudioHardwarePropertyDefaultOutputDevice, AudioObjectID(kAudioObjectUnknown))
+    }
+
+    /// Identifies what is being listened on. Some Macs keep one device for the speakers and
+    /// the headphone jack and only change its data source, so that is part of the key.
+    static func currentOutput() -> (key: String, name: String)? {
+        guard let device = try? defaultOutputDevice(),
+              let uid = try? readString(device, kAudioDevicePropertyDeviceUID),
+              let name = try? readString(device, kAudioObjectPropertyName) else { return nil }
+        var addr = address(kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput)
+        var source: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let found = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &source) == noErr
+        return (found ? "\(uid)/\(source)" : uid, name)
     }
 
     func start() throws {
@@ -99,8 +112,8 @@ final class AudioEngine {
             try check(AudioHardwareCreateProcessTap(description, &tapID), "สร้างตัวดักเสียงระบบ")
             tapIDs.append(tapID)
         }
-        mixer.reset(1, tap: 0)
-        for (i, app) in separate.enumerated() { mixer.reset(app.gain, tap: i + 1) }
+        mixer.reset(1, direct: false, tap: 0)
+        for (i, app) in separate.enumerated() { mixer.reset(app.gain, direct: app.direct, tap: i + 1) }
         tapped = separate.map { ($0.id, Set($0.processes)) }
 
         let aggregate: [String: Any] = [
@@ -139,6 +152,11 @@ final class AudioEngine {
     func setGain(_ gain: Float, app id: String) {
         guard let i = tapped.firstIndex(where: { $0.id == id }) else { return }
         mixer.setGain(gain, tap: i + 1)
+    }
+
+    func setDirect(_ direct: Bool, app id: String) {
+        guard let i = tapped.firstIndex(where: { $0.id == id }) else { return }
+        mixer.setDirect(direct, tap: i + 1)
     }
 
     /// Turns off the output device's own microphone streams (USB / Bluetooth headsets),
@@ -228,10 +246,12 @@ private func render(_ inputData: UnsafePointer<AudioBufferList>,
     for frame in 0..<frames {
         let dryL = mixer.left[frame]
         let dryR = mixer.right[frame]
-        loudest = max(loudest, abs(dryL), abs(dryR))
+        let directL = mixer.directLeft[frame]
+        let directR = mixer.directRight[frame]
+        loudest = max(loudest, abs(dryL), abs(dryR), abs(directL), abs(directR))
         let (voiceL, voiceR) = processor.removeVocal(dryL, dryR)
-        let (l, r) = processor.limit(processor.process(voiceL, channel: 0),
-                                     processor.process(voiceR, channel: 1))
+        let (l, r) = processor.limit(processor.process(voiceL, channel: 0) + directL,
+                                     processor.process(voiceR, channel: 1) + directR)
 
         var channel = 0
         for buffer in output {
