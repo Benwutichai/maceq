@@ -35,28 +35,43 @@ struct MacEQApp: App {
         MenuBarExtra("MacEQ", systemImage: "slider.vertical.3") {
             MenuContent(model: model)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
+/// The panel under the menu bar icon. A panel rather than a menu, so it can hold sliders.
 struct MenuContent: View {
     @ObservedObject var model: Model
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("เปิดหน้าต่าง EQ") {
-            openWindow(id: "main")
-            NSApp.activate(ignoringOtherApps: true)
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("เปิดใช้งาน", isOn: Binding(get: { model.running }, set: { model.setRunning($0) }))
+                .toggleStyle(.switch)
+            Toggle("Bypass (ฟังเสียงเดิม)", isOn: $model.bypass)
+            Toggle("คาราโอเกะ (ตัดเสียงร้อง)", isOn: $model.karaoke)
+            Picker("Preset", selection: Binding(
+                get: { model.currentPresetName },
+                set: { name in model.presets.first { $0.name == name }.map(model.select) })) {
+                if !model.presets.contains(where: { $0.gains == model.gains }) {
+                    Text(model.currentPresetName).tag(model.currentPresetName)
+                }
+                ForEach(model.presets) { Text($0.name).tag($0.name) }
+            }
+            Divider()
+            AppMixerView(model: model, nameWidth: 110)
+            Divider()
+            HStack {
+                Button("เปิดหน้าต่าง EQ") {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                Spacer()
+                Button("ออกจาก MacEQ") { NSApp.terminate(nil) }.keyboardShortcut("q")
+            }
         }
-        Toggle("เปิดใช้งาน", isOn: Binding(get: { model.running }, set: { model.setRunning($0) }))
-        Toggle("Bypass (ฟังเสียงเดิม)", isOn: $model.bypass)
-        Toggle("คาราโอเกะ (ตัดเสียงร้อง)", isOn: $model.karaoke)
-        Divider()
-        ForEach(model.presets) { preset in
-            Toggle(preset.name, isOn: Binding(get: { model.gains == preset.gains },
-                                              set: { _ in model.select(preset) }))
-        }
-        Divider()
-        Button("ออกจาก MacEQ") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        .padding(14)
+        .frame(width: 360)
     }
 }
 
@@ -149,6 +164,7 @@ struct ContentView: View {
 /// One volume slider for each program that makes sound.
 struct AppMixerView: View {
     @ObservedObject var model: Model
+    var nameWidth: CGFloat = 150
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -179,7 +195,7 @@ struct AppMixerView: View {
                     }
                     Text(app.name).lineLimit(1)
                         .foregroundStyle(app.playing ? .primary : .secondary)
-                        .frame(width: 150, alignment: .leading)
+                        .frame(width: nameWidth, alignment: .leading)
                     Button { model.toggleMute(app.id) } label: {
                         Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .frame(width: 20)
