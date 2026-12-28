@@ -30,6 +30,11 @@ final class Model: ObservableObject {
     @Published var vocalCut = 1.3 { didSet { apply() } }
     @Published var keepDrums = true { didSet { apply() } }
     @Published var customPresets: [Preset] { didSet { save() } }
+    /// Programs shown in the mixer.
+    @Published private(set) var apps: [AudioApp] = []
+    /// Volume 0...1 per bundle identifier; apps not listed play at full volume.
+    @Published private(set) var volumes: [String: Double]
+    @Published private(set) var muted: Set<String>
     @Published private(set) var running = false
     @Published private(set) var status = ""
     @Published private(set) var level = 0.0
@@ -38,6 +43,8 @@ final class Model: ObservableObject {
     let engine = AudioEngine()
     private let defaults = UserDefaults.standard
     private var meter: Timer?
+    private var appScan: Timer?
+    private var heard: Set<String> = []                      // made sound since launch
     private var restartWork: DispatchWorkItem?
     private var watchedDevice = AudioObjectID(kAudioObjectUnknown)
     private lazy var deviceChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
@@ -51,6 +58,9 @@ final class Model: ObservableObject {
         customPresets = defaults.data(forKey: "presets")
             .flatMap { try? JSONDecoder().decode([Preset].self, from: $0) } ?? []
 
+        volumes = defaults.dictionary(forKey: "appVolumes") as? [String: Double] ?? [:]
+        muted = Set(defaults.stringArray(forKey: "mutedApps") ?? [])
+
         var addr = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, deviceChanged)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -63,6 +73,55 @@ final class Model: ObservableObject {
         }
         enableLaunchAtLoginOnFirstRun()
         start()
+        appScan = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshApps() }
+        }
+    }
+
+    /// Lists the programs making sound, and rebuilds the taps when one that needs
+    /// its own volume has a process the running taps don't cover.
+    private func refreshApps() {
+        let all = scanAudioApps()
+        for app in all where app.playing { heard.insert(app.id) }
+        let visible = all.filter { heard.contains($0.id) || gain(of: $0.id) < 1 }
+        if visible != apps { apps = visible }
+        guard running else { return }
+        let uncovered = all.contains { app in
+            gain(of: app.id) < 1
+                && !Set(app.processes).isSubset(of: engine.tapped.first { $0.id == app.id }?.processes ?? [])
+        }
+        if uncovered { start() }
+    }
+
+    /// Apps at full volume stay in the common tap. One already tapped on its own stays so,
+    /// to avoid a gap in the sound each time its slider passes 100 %.
+    private func separateApps() -> [(id: String, processes: [AudioObjectID], gain: Float)] {
+        let keep = Set(engine.tapped.map(\.id))
+        return scanAudioApps()
+            .filter { gain(of: $0.id) < 1 || keep.contains($0.id) }
+            .sorted { gain(of: $0.id) < gain(of: $1.id) }
+            .map { ($0.id, $0.processes, Float(gain(of: $0.id))) }
+    }
+
+    func volume(of id: String) -> Double { volumes[id] ?? 1 }
+    private func gain(of id: String) -> Double { muted.contains(id) ? 0 : volume(of: id) }
+
+    func setVolume(_ value: Double, of id: String) {
+        volumes[id] = value < 1 ? max(value, 0) : nil
+        muted.remove(id)
+        applyVolume(of: id)
+    }
+
+    func toggleMute(_ id: String) {
+        if muted.remove(id) == nil { muted.insert(id) }
+        applyVolume(of: id)
+    }
+
+    private func applyVolume(of id: String) {
+        defaults.set(volumes, forKey: "appVolumes")
+        defaults.set(Array(muted), forKey: "mutedApps")
+        engine.setGain(Float(gain(of: id)), app: id)
+        refreshApps()
     }
 
     /// Only for the installed copy, and only once, so turning it off later sticks.
@@ -75,6 +134,7 @@ final class Model: ObservableObject {
 
     func start() {
         do {
+            engine.apps = separateApps()
             try engine.start()
             running = true
             status = "กำลังปรับเสียงที่ออกทาง \(engine.deviceName)"

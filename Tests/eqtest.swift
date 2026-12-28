@@ -102,6 +102,30 @@ struct EQTest {
         let delay = VocalRemover.size
         let error = (10000..<40000).map { abs(wet[$0] - dry[$0 - delay]) }.max()!
         expect(error < 1e-4, "FFT round trip is clean (max error \(error))")
+        // Two taps: everything else at full volume, one app turned down.
+        let mixer = TapMixer()
+        mixer.reset(1, tap: 0)
+        mixer.reset(0.25, tap: 1)
+        let music: [Float] = [0.4, -0.4, 0.4, -0.4], game: [Float] = [0.8, 0.2, 0.8, 0.2]
+        mixer.clear(frames: 2)
+        for (tap, samples) in [music, game].enumerated() {
+            samples.withUnsafeBufferPointer {
+                mixer.add(tap: tap, left: $0.baseAddress!, right: $0.baseAddress! + 1, stride: 2, frames: 2)
+            }
+        }
+        expect(abs(mixer.left[1] - 0.6) < 1e-6 && abs(mixer.right[1] + 0.35) < 1e-6,
+               "mixer applies each tap's volume")
+        mixer.setGain(0, tap: 1)
+        let steady = [Float](repeating: 0.5, count: 9600)
+        var first: Float = 0
+        for block in 0..<4 {
+            mixer.clear(frames: 4800)
+            steady.withUnsafeBufferPointer {
+                mixer.add(tap: 1, left: $0.baseAddress!, right: $0.baseAddress!, stride: 2, frames: 4800)
+            }
+            if block == 0 { first = mixer.left[0] }
+        }
+        expect(first > 0.1 && mixer.left[4799] == 0, "volume changes glide to the new value")
         exit(failures == 0 ? 0 : 1)
     }
 }

@@ -5,6 +5,7 @@
 - 10 แบนด์ (31 Hz – 16 kHz) ±12 dB, preamp และ limiter กันเสียงแตก
 - โหมดคาราโอเกะ: ตัดเสียงที่อยู่ตรงกลางของเพลง stereo ด้วย FFT (ปรับความแรงได้ถึง 150%, หน่วงเสียงประมาณ 85 ms)
 - เก็บเสียงกลองและจังหวะไว้ตอนคาราโอเกะ (เปิด-ปิดได้)\n- preset สำเร็จรูป และบันทึก preset ของตัวเองได้
+- ปรับความดัง (0–100%) และปิดเสียงแยกรายโปรแกรมได้ ใช้ได้เมื่อเปิดใช้งาน MacEQ และจำค่าไว้ให้
 - อยู่บน menu bar, สลับอุปกรณ์เสียงตามระบบ, เปิดเองตอน login
 
 ## ต้องมี
@@ -26,5 +27,5 @@
 ## ทดสอบ DSP
 
 ```sh
-swiftc -O -parse-as-library Sources/EQProcessor.swift Sources/VocalRemover.swift Tests/eqtest.swift -o /tmp/eqtest && /tmp/eqtest
+swiftc -O -parse-as-library Sources/EQProcessor.swift Sources/VocalRemover.swift Sources/TapMixer.swift Tests/eqtest.swift -o /tmp/eqtest && /tmp/eqtest
 ```

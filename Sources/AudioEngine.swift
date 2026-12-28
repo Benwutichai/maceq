@@ -45,7 +45,7 @@ private func ownProcessObject() -> AudioObjectID {
 }
 
 /// Taps all system audio, mutes the original, and replays it through the EQ
-/// on the current default output device.
+/// on the current default output device. Apps with their own volume get their own tap.
 final class AudioEngine {
     let processor = EQProcessor()
     private(set) var sampleRate = 48000.0
@@ -53,7 +53,13 @@ final class AudioEngine {
     /// Peak of the tapped signal since the UI last read it.
     let peak = UnsafeMutablePointer<Float>.allocate(capacity: 1)
 
-    private var tapID = AudioObjectID(kAudioObjectUnknown)
+    let mixer = TapMixer()
+    /// Apps to tap separately; read by `start`.
+    var apps: [(id: String, processes: [AudioObjectID], gain: Float)] = []
+    /// What the running taps were built with.
+    private(set) var tapped: [(id: String, processes: Set<AudioObjectID>)] = []
+
+    private var tapIDs: [AudioObjectID] = []
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "maceq.audio", qos: .userInteractive)
@@ -79,12 +85,23 @@ final class AudioEngine {
         let me = ownProcessObject()
         guard me != kAudioObjectUnknown else { throw AudioError(step: "ระบุตัวแอปใน Core Audio", status: -1) }
 
-        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [me])
-        description.name = "MacEQ Tap"
-        description.uuid = UUID()
-        description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
-        try check(AudioHardwareCreateProcessTap(description, &tapID), "สร้างตัวดักเสียงระบบ")
+        let separate = Array(apps.prefix(TapMixer.maxTaps - 1))
+        // Tap 0 is everything else; then one tap per app, in the same order as `separate`.
+        var descriptions = [CATapDescription(stereoGlobalTapButExcludeProcesses:
+                                [me] + separate.flatMap(\.processes))]
+        descriptions += separate.map { CATapDescription(stereoMixdownOfProcesses: $0.processes) }
+        for description in descriptions {
+            description.name = "MacEQ Tap"
+            description.uuid = UUID()
+            description.isPrivate = true
+            description.muteBehavior = .mutedWhenTapped
+            var tapID = AudioObjectID(kAudioObjectUnknown)
+            try check(AudioHardwareCreateProcessTap(description, &tapID), "สร้างตัวดักเสียงระบบ")
+            tapIDs.append(tapID)
+        }
+        mixer.reset(1, tap: 0)
+        for (i, app) in separate.enumerated() { mixer.reset(app.gain, tap: i + 1) }
+        tapped = separate.map { ($0.id, Set($0.processes)) }
 
         let aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "MacEQ",
@@ -94,10 +111,10 @@ final class AudioEngine {
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
-            kAudioAggregateDeviceTapListKey: [[
+            kAudioAggregateDeviceTapListKey: descriptions.map { description -> [String: Any] in [
                 kAudioSubTapUIDKey: description.uuid.uuidString,
                 kAudioSubTapDriftCompensationKey: true,
-            ]],
+            ] },
         ]
         try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID),
                   "สร้างอุปกรณ์เสียงรวม")
@@ -107,18 +124,26 @@ final class AudioEngine {
 
         let processor = self.processor
         let peak = self.peak
+        let mixer = self.mixer
+        let taps = descriptions.count
         try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) {
             _, inputData, _, outputData, _ in
-            render(inputData, outputData, processor, peak)
+            render(inputData, outputData, taps, mixer, processor, peak)
         }, "สร้างตัวประมวลผลเสียง")
 
-        useOnlyTapInput()
+        useOnlyTapInputs(taps)
         try check(AudioDeviceStart(aggregateID, procID), "เริ่มเล่นเสียง")
     }
 
+    /// Volume of one app that already has its own tap.
+    func setGain(_ gain: Float, app id: String) {
+        guard let i = tapped.firstIndex(where: { $0.id == id }) else { return }
+        mixer.setGain(gain, tap: i + 1)
+    }
+
     /// Turns off the output device's own microphone streams (USB / Bluetooth headsets),
-    /// leaving only the tap, which is always the last input stream.
-    private func useOnlyTapInput() {
+    /// leaving only the taps, which are always the last input streams.
+    private func useOnlyTapInputs(_ taps: Int) {
         guard let procID else { return }
         var addr = address(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
         var size: UInt32 = 0
@@ -129,9 +154,9 @@ final class AudioEngine {
         raw.storeBytes(of: unsafeBitCast(procID, to: UnsafeMutableRawPointer.self), as: UnsafeMutableRawPointer.self)
         guard AudioObjectGetPropertyData(aggregateID, &addr, 0, nil, &size, raw) == noErr else { return }
         let count = Int(raw.load(fromByteOffset: 8, as: UInt32.self))
-        guard count > 1 else { return }
+        guard count > taps else { return }
         for i in 0..<count {
-            raw.storeBytes(of: UInt32(i == count - 1 ? 1 : 0), toByteOffset: 12 + i * 4, as: UInt32.self)
+            raw.storeBytes(of: UInt32(i >= count - taps ? 1 : 0), toByteOffset: 12 + i * 4, as: UInt32.self)
         }
         AudioObjectSetPropertyData(aggregateID, &addr, 0, nil, size, raw)
     }
@@ -145,10 +170,11 @@ final class AudioEngine {
             }
             AudioHardwareDestroyAggregateDevice(aggregateID)
         }
-        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
+        for tapID in tapIDs { AudioHardwareDestroyProcessTap(tapID) }
         procID = nil
         aggregateID = AudioObjectID(kAudioObjectUnknown)
-        tapID = AudioObjectID(kAudioObjectUnknown)
+        tapIDs = []
+        tapped = []
         peak.pointee = 0
     }
 }
@@ -156,6 +182,8 @@ final class AudioEngine {
 /// Audio-thread callback body: no allocation, no locks that can block.
 private func render(_ inputData: UnsafePointer<AudioBufferList>,
                     _ outputData: UnsafeMutablePointer<AudioBufferList>,
+                    _ taps: Int,
+                    _ mixer: TapMixer,
                     _ processor: EQProcessor,
                     _ peak: UnsafeMutablePointer<Float>) {
     let input = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputData))
@@ -163,17 +191,33 @@ private func render(_ inputData: UnsafePointer<AudioBufferList>,
     for buffer in output {
         if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
     }
-    guard let last = input.last, let lastData = last.mData?.assumingMemoryBound(to: Float.self) else { return }
+    guard let last = input.last else { return }
+    let lastChannels = max(Int(last.mNumberChannels), 1)
+    let frames = min(Int(last.mDataByteSize) / (MemoryLayout<Float>.size * lastChannels), TapMixer.capacity)
+    mixer.clear(frames: frames)
 
-    // The tap is interleaved stereo, or two mono buffers at the end of the list.
-    var left = lastData, right = lastData
-    var inStride = max(Int(last.mNumberChannels), 1)
-    let frames = Int(last.mDataByteSize) / (MemoryLayout<Float>.size * inStride)
-    if inStride >= 2 {
-        right = lastData + 1
-    } else if input.count >= 2, let other = input[input.count - 2].mData?.assumingMemoryBound(to: Float.self) {
-        left = other
-        inStride = 1
+    // Each tap is one interleaved stereo buffer at the end of the list, in tap order.
+    if lastChannels >= 2 {
+        let first = input.count - taps
+        guard first >= 0 else { return }
+        for tap in 0..<taps {
+            let buffer = input[first + tap]
+            let n = Int(buffer.mNumberChannels)
+            guard n >= 2, let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            mixer.add(tap: tap, left: data, right: data + 1, stride: n,
+                      frames: min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * n)))
+        }
+    } else {
+        // Or two mono buffers per tap.
+        let channels = input.count >= taps * 2 ? 2 : 1
+        let first = input.count - taps * channels
+        guard first >= 0 else { return }
+        for tap in 0..<taps {
+            guard let l = input[first + tap * channels].mData?.assumingMemoryBound(to: Float.self),
+                  let r = input[first + tap * channels + channels - 1].mData?.assumingMemoryBound(to: Float.self)
+            else { continue }
+            mixer.add(tap: tap, left: l, right: r, stride: 1, frames: frames)
+        }
     }
 
     var outputChannels = 0
@@ -182,8 +226,8 @@ private func render(_ inputData: UnsafePointer<AudioBufferList>,
     processor.refresh()
     var loudest = peak.pointee
     for frame in 0..<frames {
-        let dryL = left[frame * inStride]
-        let dryR = right[frame * inStride]
+        let dryL = mixer.left[frame]
+        let dryR = mixer.right[frame]
         loudest = max(loudest, abs(dryL), abs(dryR))
         let (voiceL, voiceR) = processor.removeVocal(dryL, dryR)
         let (l, r) = processor.limit(processor.process(voiceL, channel: 0),

@@ -107,6 +107,10 @@ struct ContentView: View {
                 }
             }
 
+            Divider()
+            AppMixerView(model: model)
+            Divider()
+
             HStack {
                 ProgressView(value: min(model.level, 1))
                     .frame(width: 110)
@@ -139,6 +143,58 @@ struct ContentView: View {
 
     private func label(_ hz: Double) -> String {
         hz >= 1000 ? "\(Int(hz / 1000))k" : "\(Int(hz))"
+    }
+}
+
+/// One volume slider for each program that makes sound.
+struct AppMixerView: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("ความดังของแต่ละโปรแกรม").font(.headline)
+            if model.apps.isEmpty {
+                Text("ยังไม่มีโปรแกรมที่ส่งเสียง")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if model.apps.count <= 5 {
+                rows
+            } else {
+                ScrollView { rows }.frame(height: 150)
+            }
+            if !model.running {
+                Text("ปิดใช้งานอยู่ ทุกโปรแกรมจึงดังตามปกติ")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 6) {
+            ForEach(model.apps) { app in
+                let muted = model.muted.contains(app.id)
+                HStack(spacing: 8) {
+                    if let icon = app.icon {
+                        Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+                    }
+                    Text(app.name).lineLimit(1)
+                        .foregroundStyle(app.playing ? .primary : .secondary)
+                        .frame(width: 150, alignment: .leading)
+                    Button { model.toggleMute(app.id) } label: {
+                        Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .frame(width: 20)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(muted ? "เปิดเสียง \(app.name)" : "ปิดเสียง \(app.name)")
+                    Slider(value: Binding(get: { model.volume(of: app.id) },
+                                          set: { model.setVolume($0, of: app.id) }), in: 0...1)
+                        .accessibilityLabel("ความดังของ \(app.name)")
+                    Text(muted ? "ปิด" : "\(Int((model.volume(of: app.id) * 100).rounded()))%")
+                        .font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                }
+                .disabled(!model.running)
+            }
+        }
     }
 }
 
